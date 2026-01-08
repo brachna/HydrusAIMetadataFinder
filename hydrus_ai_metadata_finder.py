@@ -56,10 +56,8 @@ def process_exif(image: Image, ai_tags: set) -> bool:
     #print('>>>>>>>>>>>>>>>>>>', 'Base tags', '<<<<<<<<<<<<<<<<<<<<')
     for k, v in exif.items():
         tag = TAGS.get(k, k)
-        #print(tag, v)
+
         if tag == "ImageDescription":
-            #print(tag)
-            #print(tag, v)
             if check_string_for_prompt(v):
                 ai_tags.add(AI_PROMT_EXIF_TAG)
         elif tag == "Software":
@@ -82,12 +80,8 @@ def process_exif(image: Image, ai_tags: set) -> bool:
                 #print(tag)
                 if tag == "UserComment":
                     decoded_comment = decode_string(v)
-                    #print(tag, decoded_comment)
                     if check_string_for_prompt(decoded_comment):
                         ai_tags.add(AI_PROMPT_EXIF_COMMENT)
-                else:
-                    #print(tag, v)
-                    pass
         except KeyError:
             pass
     
@@ -151,9 +145,6 @@ def check_string_for_prompt(text: str) -> bool:
 
 def process_image(image_data: bytes) -> Tuple[str]:
     image = Image.open(io.BytesIO(image_data))
-
-    #print(image.format)
-
     tags = set()
 
     if image.format == 'JPEG' or image.format == 'PNG':
@@ -209,7 +200,7 @@ def send_tags_to_hydrus(hydrus_url, hydrus_api_key, hash, tags, service_key):
 
     return False
 
-def get_service_keys(hydrus_url, hydrus_api_key, local_tags_name) -> str:
+def get_service_keys(hydrus_url, hydrus_api_key, tag_domain) -> str:
     url = hydrus_url + '/get_services?Hydrus-Client-API-Access-Key=' + hydrus_api_key
     try:
         response = requests.get(url)
@@ -219,13 +210,35 @@ def get_service_keys(hydrus_url, hydrus_api_key, local_tags_name) -> str:
     service_keys = json.loads(response.text)['local_tags']
     service_key = ''
     for i in range(len(service_keys)):
-        if service_keys[i]['name'] == local_tags_name:
+        if service_keys[i]['name'] == tag_domain:
             service_key = service_keys[i]['service_key']
     
     return service_key
 
-def run_hydrus(hydrus_url, hydrus_api_key, local_tags_name, search_tags):
-    service_key = get_service_keys(hydrus_url, hydrus_api_key, local_tags_name)
+def check_options(hydrus_url, hydrus_api_key, tag_domain, search_tags):
+    if hydrus_url == '':
+        print("ERROR: You did not provide url to your Hydrus instance")
+        return False
+    
+    if hydrus_api_key == '':
+        print("ERROR: You did not provide API key for your Hydrus instance")
+        return False
+
+    if tag_domain == '':
+        print("ERROR: You did not provide tag domain name where resulting tags will be written to")
+        return False
+    
+    if search_tags == '':
+        print("ERROR: You did not provide tags to search images for")
+        return False
+    
+    return True
+
+def run_hydrus(hydrus_url, hydrus_api_key, tag_domain, search_tags):
+    if not check_options(hydrus_url, hydrus_api_key, tag_domain, search_tags):
+        return
+    
+    service_key = get_service_keys(hydrus_url, hydrus_api_key, tag_domain)
     if service_key == '':
         print("Error: Could not get service_key. Aborting.")
         return
@@ -311,7 +324,7 @@ def main():
     parser.add_argument( "-k", "--hydrus-api-key", action="store",
                          help="api key for your Hydrus instance",
                          type=str, default="" )
-    parser.add_argument( "-l", "--local-tags-name", action="store",
+    parser.add_argument( "-T", "--tag-domain", action="store",
                          help="name of tags domain you wish to add tags to (typically 'my tags' or 'downloader tags')",
                          type=str, default="" )
     parser.add_argument( "-t", "--tags", action="store",
@@ -324,7 +337,7 @@ def main():
     if args.run_tests:
         run_tests()
     else:
-        run_hydrus(args.hydrus_url, args.hydrus_api_key, args.local_tags_name, args.tags)
+        run_hydrus(args.hydrus_url, args.hydrus_api_key, args.tag_domain, args.tags)
 
 if __name__ == "__main__":
     main()
