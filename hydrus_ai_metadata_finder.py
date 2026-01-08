@@ -47,7 +47,7 @@ def decode_string(text: str | bytes) -> str:
 
 # thanks to GreatVovan
 # https://stackoverflow.com/questions/4764932/in-python-how-do-i-read-the-exif-data-for-an-image
-def process_exif(image: Image, ai_tags: set) -> bool:
+def process_exif(image: Image.Image, ai_tags: set) -> bool:
     try:
         exif = image.getexif()
     except:
@@ -87,7 +87,7 @@ def process_exif(image: Image, ai_tags: set) -> bool:
     
     return True
 
-def process_embedded(image: Image, ai_tags: set):
+def process_embedded(image: Image.Image, ai_tags: set):
     metadata = image.info
 
     if 'Comment' in metadata:
