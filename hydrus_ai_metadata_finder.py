@@ -26,6 +26,7 @@ AI_METADATA_EXIF_NOVELAI_WORKFLOW = 'meta:ai exif novelai workflow'
 AI_METADATA_EMBEDDED_WORKFLOW_TAG = 'meta:ai embedded workflow'
 AI_METADATA_EMBEDDED_COMFYUI_WORKFLOW_TAG = 'meta:ai embedded comfyui workflow'
 AI_METADATA_EMBEDDED_NOVELAI_WORKFLOW_TAG = 'meta:ai embedded novelai workflow'
+AI_METADATA_EMBEDDED_MOBIANSAI_WORKFLOW_TAG = 'meta:ai embedded mobiansai workflow'
 
 def decode_string(text: str | bytes) -> str:
     if type(text) is str:
@@ -116,6 +117,8 @@ def process_embedded(image: Image.Image, ai_tags: set):
     if 'prompt' in metadata:
         if check_string_for_prompt(metadata['prompt']):
             ai_tags.add(AI_PROMPT_EMBEDDED_TAG)
+        elif 'cfg' in metadata:
+            ai_tags.add(AI_PROMPT_EMBEDDED_TAG)
     
     # seems not to be ComfyUI's workflow: https://www.reddit.com/r/comfyui/comments/1jkomry/help_workflow_does_not_show_up_after_importing/
     if 'generation_data' in metadata:
@@ -136,6 +139,11 @@ def process_embedded(image: Image.Image, ai_tags: set):
         if decode_string(metadata['Software']).lower() == 'novelai':
             ai_tags.add(AI_METADATA_EMBEDDED_WORKFLOW_TAG)
             ai_tags.add(AI_METADATA_EMBEDDED_NOVELAI_WORKFLOW_TAG)
+    
+    if 'Disclaimer' in metadata:
+        if 'mobians.ai' in decode_string(metadata['Disclaimer']).lower():
+            ai_tags.add(AI_METADATA_EMBEDDED_WORKFLOW_TAG)
+            ai_tags.add(AI_METADATA_EMBEDDED_MOBIANSAI_WORKFLOW_TAG)
 
 def check_string_for_prompt(text: str) -> bool:
     text = text.lower()
