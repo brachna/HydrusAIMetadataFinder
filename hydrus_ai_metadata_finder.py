@@ -36,7 +36,11 @@ def decode_string(text: str | bytes) -> str:
             return text[8:].decode('utf-16be')
         elif text.startswith(b'ASCII\x00\x00\x00'):
             # ASCII encoding: skip the first 8 bytes
-            return text[8:].decode('ascii')
+            # Encountered a few files that could not be decoded, so a try-except is required
+            try:
+                return text[8:].decode('ascii')
+            except:
+                return str(text)
         else:
             try:
                 return text.decode()
