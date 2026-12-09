@@ -89,6 +89,8 @@ def process_exif(image: Image.Image, ai_tags: set) -> bool:
                         ai_tags.add(AI_PROMPT_EXIF_COMMENT)
         except KeyError:
             pass
+        except TypeError:
+            pass
     
     return True
 

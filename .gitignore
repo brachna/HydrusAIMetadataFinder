@@ -4,4 +4,5 @@ hydrus_ai_metadata_finder.dist
 other stuff
 tests
 run.bat
+run-tests.bat
 nuitka-build.bat
