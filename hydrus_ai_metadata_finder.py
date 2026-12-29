@@ -1,6 +1,6 @@
 
-import argparse, io, json, os, requests, sqlite3, time, urllib.parse
-from typing import List, Set, Tuple
+import argparse, html, io, json, os, requests, sqlite3, time, urllib.parse
+from contextlib import closing
 from PIL import Image, ImageFile
 from PIL.ExifTags import TAGS, GPSTAGS, IFD
 
@@ -28,6 +28,9 @@ AI_METADATA_EMBEDDED_COMFYUI_WORKFLOW_TAG = 'meta:ai embedded comfyui workflow'
 AI_METADATA_EMBEDDED_NOVELAI_WORKFLOW_TAG = 'meta:ai embedded novelai workflow'
 AI_METADATA_EMBEDDED_MOBIANSAI_WORKFLOW_TAG = 'meta:ai embedded mobiansai workflow'
 
+AI_PROMPT_XMP_TAG = 'meta:ai prompt in xmp tag'
+AI_METADATA_XMP_WORKFLOW = 'meta:ai xmp workflow'
+
 def decode_string(text: str | bytes) -> str:
     if type(text) is str:
         return text
@@ -40,12 +43,12 @@ def decode_string(text: str | bytes) -> str:
             # Encountered a few files that could not be decoded, so a try-except is required
             try:
                 return text[8:].decode('ascii')
-            except:
+            except Exception:
                 return str(text)
         else:
             try:
                 return text.decode()
-            except:
+            except Exception:
                 return str(text)
 
     return str(text)
@@ -55,7 +58,7 @@ def decode_string(text: str | bytes) -> str:
 def process_exif(image: Image.Image, ai_tags: set) -> bool:
     try:
         exif = image.getexif()
-    except:
+    except Exception:
         return False
         
     #print('>>>>>>>>>>>>>>>>>>', 'Base tags', '<<<<<<<<<<<<<<<<<<<<')
@@ -147,25 +150,50 @@ def process_embedded(image: Image.Image, ai_tags: set):
             ai_tags.add(AI_METADATA_EMBEDDED_WORKFLOW_TAG)
             ai_tags.add(AI_METADATA_EMBEDDED_MOBIANSAI_WORKFLOW_TAG)
 
+def process_xmp(image: Image.Image, ai_tags: set):
+    metadata = image.info
+    xmp_parts = [
+    decode_string(metadata[k])
+        for k in ('XML:com.adobe.xmp', 'xmp')
+        if k in metadata
+    ]
+    if not xmp_parts:
+        return
+    unescaped_xmp = html.unescape("\n".join(xmp_parts))
+
+    if check_string_for_prompt(unescaped_xmp):
+        ai_tags.add(AI_PROMPT_XMP_TAG)
+
+    lower_xmp = unescaped_xmp.lower()
+    if any(marker in lower_xmp for marker in ['comfyui', 'novelai', 'stable diffusion', 'automatic1111', 'c2pa']):
+        ai_tags.add(AI_METADATA_XMP_WORKFLOW)
+
 def check_string_for_prompt(text: str) -> bool:
     text = text.lower()
     #"remix_data": is not ai generation metadata
-    checks = ['"cfg"', 'cfg scale', 'cfg rescale', 'cfg_scale', 'cfg_rescale', '"prompt":', 'prompt:', 'safetensors', 'vae decode', 'vaedecode', '{{', '{realistic}']
+    checks = ['"cfg"', 'cfg scale', 'cfg rescale', 'cfg_scale', 'cfg_rescale', '"prompt":', 'prompt:', 'safetensors',
+              'vae decode', 'vaedecode', '{{', '{realistic}', "lora model", "clipskip"]
     for each in checks:
         if each in text:
             return True
         
     return False
 
-def process_image(image_data: bytes) -> Tuple[str]:
-    image = Image.open(io.BytesIO(image_data))
+def process_image(image_data: bytes) -> tuple[str, ...]:
+    try:
+        image = Image.open(io.BytesIO(image_data))
+    except Exception as e:
+        print(f"ERROR: Could not open image: {e}")
+        return ()
+    
     tags = set()
 
-    if image.format == 'JPEG' or image.format == 'PNG':
+    if image.format in ('JPEG', 'PNG', 'WEBP'):
         if not process_exif(image, tags):
             print("ERROR: Couldn't get EXIF data, probably malformed.")
         
         process_embedded(image, tags)
+        process_xmp(image, tags)
     
     for each in tags:
         if 'prompt' in each:
@@ -190,44 +218,39 @@ def run_tests():
         file.close()
         print("File: " + each)
         tags = process_image(data)
-        for each in tags:
-            print(each)
+        for each_tag in tags:
+            print(each_tag)
         print("\n")
 
-def setup_db(path: str):
-    conn = sqlite3.connect(path)
+def setup_db(conn: sqlite3.Connection) -> sqlite3.Cursor:
     cursor = conn.cursor()
     cursor.execute('''
 CREATE TABLE IF NOT EXISTS hashes (
-    hash TEXT NOT NULL
+    hash TEXT PRIMARY KEY
 )
 ''')
-    
-    return conn, cursor
+    return cursor
 
-def send_tags_to_hydrus(hydrus_url, hydrus_api_key, hash, tags, service_key):
-    data = { "hash": hash, "service_keys_to_tags": { service_key: tags }, "Hydrus-Client-API-Access-Key": hydrus_api_key }
+def send_tags_to_hydrus(session: requests.Session, hydrus_url: str, hash: str, tags: tuple[str, ...], service_key: str) -> bool:
+    data = { "hash": hash, "service_keys_to_tags": { service_key: list(tags) } }
     url = hydrus_url + '/add_tags/add_tags'
-    response = requests.post(url, json=data, headers={'Content-Type': 'application/json'})
-    if response.status_code == 200:
-        return True
+    response = session.post(url, json=data)
+    return response.status_code == 200
 
-    return False
-
-def get_service_keys(hydrus_url, hydrus_api_key, tag_domain) -> str:
-    url = hydrus_url + '/get_services?Hydrus-Client-API-Access-Key=' + hydrus_api_key
+def get_service_keys(session: requests.Session, hydrus_url: str, tag_domain: str) -> str:
+    url = hydrus_url + '/get_services'
     try:
-        response = requests.get(url)
-    except:
+        response = session.get(url)
+    except Exception:
         print("Error: Could not connect to Hydrus. Make sure it is running.")
         return ''
-    service_keys = json.loads(response.text)['local_tags']
-    service_key = ''
-    for i in range(len(service_keys)):
-        if service_keys[i]['name'] == tag_domain:
-            service_key = service_keys[i]['service_key']
     
-    return service_key
+    service_keys = response.json().get('local_tags', [])
+    for service in service_keys:
+        if service['name'] == tag_domain:
+            return service['service_key']
+    
+    return ''
 
 def check_options(hydrus_url, hydrus_api_key, tag_domain, search_tags):
     if hydrus_url == '':
@@ -248,85 +271,108 @@ def check_options(hydrus_url, hydrus_api_key, tag_domain, search_tags):
     
     return True
 
-def run_hydrus(hydrus_url, hydrus_api_key, tag_domain, search_tags):
+def run_hydrus(hydrus_url, hydrus_api_key, tag_domain, search_tags, verbose: bool = False):
     if not check_options(hydrus_url, hydrus_api_key, tag_domain, search_tags):
         return
     
-    service_key = get_service_keys(hydrus_url, hydrus_api_key, tag_domain)
-    if service_key == '':
-        print("Error: Could not get service_key. Aborting.")
-        return
-    
-    if not os.path.exists('db'):
-        os.mkdir('db')
-        time.sleep(0.1)
+    with requests.Session() as session:
+        session.headers.update({'Hydrus-Client-API-Access-Key': hydrus_api_key})
 
-    processed_conn, processed_cursor = setup_db('db/processed_database.db')
-    ignored_conn, ignored_cursor = setup_db('db/ignored_database.db')
+        service_key = get_service_keys(session, hydrus_url, tag_domain)
+        if service_key == '':
+            print("Error: Could not get service_key. Aborting.")
+            return
+        
+        if not os.path.exists('db'):
+            os.mkdir('db')
+            time.sleep(0.1)
 
-    splitted = search_tags.split(',')
-    tags = '", "'.join(splitted)
+        with (
+            closing(sqlite3.connect('db/processed_database.db')) as processed_conn,
+            closing(sqlite3.connect('db/ignored_database.db')) as ignored_conn,
+        ):
+            processed_cursor = setup_db(processed_conn)
+            ignored_cursor = setup_db(ignored_conn)
 
-    url = hydrus_url + '/get_files/search_files?tags='
-    tags_string = '["' + tags + '", "system:no duration", "system:filetype = image/jpg, image/png"]'#,"system:limit = 100"]'
-    query_string = urllib.parse.quote(tags_string)
-    url = url + query_string + "&return_hashes=true&return_file_ids=false&Hydrus-Client-API-Access-Key=" + hydrus_api_key
+            splitted = search_tags.split(',')
+            tags = '", "'.join(splitted)
 
-    print("Getting hashes...")
-    response = requests.get(url)
-    hashes = set(json.loads(response.text)['hashes'])
+            url = hydrus_url + '/get_files/search_files?tags='
+            tags_string = '["' + tags + '", "system:no duration", "system:filetype = image/jpg, image/png, image/webp"]'
+            query_string = urllib.parse.quote(tags_string)
+            url = url + query_string + "&return_hashes=true&return_file_ids=false"
 
-    if len(hashes) == 0:
-        print("Found no useable hashes.")
-        return
+            print("Getting hashes...")
+            response = session.get(url)
+            hashes = set(response.json()['hashes'])
 
-    print("Found " + str(len(hashes)) + " hashes usable for processing.")
-    
-    # SKIP ALREADY KNOWN HASHES
-    ignored_cursor.execute("SELECT * FROM hashes")
-    db_hashes = ignored_cursor.fetchall()
-    ignored_set = set(item[0] for item in db_hashes)
-
-    processed_cursor.execute(f"SELECT * FROM hashes")
-    db_hashes = processed_cursor.fetchall()
-    processed_set = set(item[0] for item in db_hashes)
-
-    hashes = set(hashes - ignored_set)
-    hashes = tuple(hashes - processed_set)
-
-    if len(hashes) == 0:
-        print("Found no useable hashes after filtering.")
-        return
-
-    print("Found: " + str(len(hashes)) + " hashes after filtering.")
-
-    print("Checking files for AI metadata...")
-    download_url = hydrus_url + "/get_files/file?Hydrus-Client-API-Access-Key=" + hydrus_api_key + "&hash="
-    hash_count = len(hashes)
-    hash_count_str = '/' + str(hash_count) + ': '
-
-    for i in range(hash_count):
-        print( str(i + 1) + hash_count_str + hashes[i])
-
-        time.sleep(0.004)
-
-        response = requests.get(download_url + hashes[i])
-        tags = process_image(response.content)
-        if len(tags) > 0:
-            if send_tags_to_hydrus(hydrus_url, hydrus_api_key, hashes[i], tags, service_key):
-                processed_cursor.execute("INSERT INTO hashes (hash) VALUES (?)", (hashes[i],))
-                processed_conn.commit()
-                for each in tags:
-                    print('  ' + each)
-            else:
-                print("ERROR: couldn't add tags to Hydrus! Check that your Hydrus API key is allowing to add tags.")
+            if len(hashes) == 0:
+                print("Found no useable hashes.")
                 return
-        else:
-            ignored_cursor.execute("INSERT INTO hashes (hash) VALUES (?)", (hashes[i],))
-            ignored_conn.commit()
-    
-    processed_conn.close()
-    ignored_conn.close()
+
+            print(f"Found {len(hashes)} hashes usable for processing.")
+            
+            # SKIP ALREADY KNOWN HASHES
+            ignored_cursor.execute("SELECT hash FROM hashes")
+            ignored_set = set(item[0] for item in ignored_cursor.fetchall())
+
+            processed_cursor.execute("SELECT hash FROM hashes")
+            processed_set = set(item[0] for item in processed_cursor.fetchall())
+
+            hashes = tuple(hashes - ignored_set - processed_set)
+
+            if len(hashes) == 0:
+                print("Found no useable hashes after filtering.")
+                return
+
+            print(f"Found: {len(hashes)} hashes after filtering.")
+
+            print("Checking files for AI metadata...")
+            download_url = hydrus_url + "/get_files/file?hash="
+
+            BATCH_SIZE = 500
+            hash_count = len(hashes)
+            scanned_count = 0
+            tagged_count = 0
+            start_time = time.perf_counter()
+
+            try:
+                for i in range(hash_count):
+                    if (i + 1) % BATCH_SIZE == 0 or i == 0:
+                        print(f'\rProgress: {i + 1}/{hash_count} (updating every {BATCH_SIZE}) (tagged: {tagged_count})...', end='', flush=True)
+
+                    time.sleep(0.002)
+
+                    response = session.get(download_url + hashes[i])
+                    tags = process_image(response.content)
+                    if len(tags) > 0:
+                        if send_tags_to_hydrus(session, hydrus_url, hashes[i], tags, service_key):
+                            processed_cursor.execute("INSERT OR IGNORE INTO hashes (hash) VALUES (?)", (hashes[i],))
+                            tagged_count += 1
+                            if verbose:
+                                print(f'\n[{i + 1}/{hash_count}] (tagged: {tagged_count}) {hashes[i]}')
+                                for each in tags:
+                                    print('  ' + each)
+                        else:
+                            print("\nERROR: couldn't add tags to Hydrus! Check that your Hydrus API key is allowing to add tags.")
+                            break
+                    else:
+                        ignored_cursor.execute("INSERT OR IGNORE INTO hashes (hash) VALUES (?)", (hashes[i],))
+
+                    scanned_count += 1
+
+                    if (i + 1) % BATCH_SIZE == 0:
+                        processed_conn.commit()
+                        ignored_conn.commit()
+            except KeyboardInterrupt:
+                print("\nInterrupted by user. Saving progress...")
+            finally:
+                processed_conn.commit()
+                ignored_conn.commit()
+
+                elapsed = time.perf_counter() - start_time
+                mins, secs = divmod(elapsed, 60)
+                print(f"\nSummary: scanned {scanned_count}/{hash_count} files, tagged {tagged_count} AI images in {int(mins)}m {secs:.1f}s.")
 
     print("All processing is done.")
 
@@ -344,6 +390,8 @@ def main():
     parser.add_argument( "-t", "--tags", action="store",
                          help="tags used to search for ai generated images, separated by ','",
                          type=str, default="" )
+    parser.add_argument( "-v", "--verbose", action="store_true",
+                         help="print each matched hash and its applied tags" )
     parser.add_argument( "-r", "--run-tests", action="store_true",
                          help="run tests instead of application" )
     args = parser.parse_args()
@@ -351,7 +399,7 @@ def main():
     if args.run_tests:
         run_tests()
     else:
-        run_hydrus(args.hydrus_url, args.hydrus_api_key, args.tag_domain, args.tags)
+        run_hydrus(args.hydrus_url, args.hydrus_api_key, args.tag_domain, args.tags, args.verbose)
 
 if __name__ == "__main__":
     main()
